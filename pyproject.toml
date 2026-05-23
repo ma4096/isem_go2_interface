@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "isem_go2_interface"
+version = "0.1.0"
+dependencies = [
+    "numpy", # 1.26.4
+    "unitree_sdk2py",
+    "onnxruntime",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["*"]
+#namespaces = true
