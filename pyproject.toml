@@ -9,6 +9,7 @@ dependencies = [
     "numpy", # 1.26.4
     "unitree_sdk2py",
     "onnxruntime",
+    "pypcd4"
 ]
 
 [tool.setuptools.packages.find]

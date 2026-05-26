@@ -9,3 +9,4 @@ def get_damping_cmd():
         cmd.motor_cmd[i].kp = 0
 
     return cmd
+

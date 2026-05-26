@@ -15,7 +15,9 @@ print("Stood up")
 # move forward with 0.5m/s and 0.5rad/s for 2 seconds
 go2.move(0.5,0,0.5,2)
 print("Moved!")
-
+#print(go2.lowstate.imu_state.quaternion)
+#go2.move(0,0,0.5,3)
+#print(go2.lowstate.imu_state.quaternion)
 # move backwards with 1m/s for 2 seconds
 go2.move(-1,0,0,2)
 

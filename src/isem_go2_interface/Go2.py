@@ -4,25 +4,26 @@ from .utils import get_damping_cmd
 from unitree_sdk2py.core.channel import ChannelPublisher, ChannelSubscriber, ChannelFactoryInitialize
 from unitree_sdk2py.utils.thread import RecurrentThread
 
-from unitree_sdk2py.idl.unitree_go.msg.dds_ import SportModeState_
-from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowCmd_
-from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowState_
-from unitree_sdk2py.idl.default import unitree_go_msg_dds__LowCmd_
-from unitree_sdk2py.idl.default import unitree_go_msg_dds__LowState_
+from unitree_sdk2py.idl.unitree_go.msg.dds_ import SportModeState_, LowCmd_, LowState_
+from unitree_sdk2py.idl.sensor_msgs.msg.dds_ import PointCloud2_, PointField_
+from unitree_sdk2py.idl.default import unitree_go_msg_dds__LowCmd_, unitree_go_msg_dds__LowState_, unitree_go_msg_dds__SportModeState_, sensor_msgs_msg_dds__PointField_Constants_PointCloud2_
 
 from time import sleep
 import numpy as np
 from pathlib import Path
+import pypcd4
 
 class Go2:
-    def __init__(self):
+    def __init__(self, lidar_rays=[]):
         policy = Path(__file__).parent / "policy.onnx"
         self.controller = OnnxController(policy, "actions")
 
 
+        self.sportmodestate = unitree_go_msg_dds__SportModeState_()
         self.sportmodestate_subscriber = ChannelSubscriber("rt/sportmodestate", SportModeState_)
-        self.sportmodestate_subscriber.Init()
+        self.sportmodestate_subscriber.Init(self.sportmodestate_handler, 10)
 
+        self.lowcmd = unitree_go_msg_dds__LowCmd_()
         self.lowcmd_writer = ChannelPublisher("rt/lowcmd", LowCmd_)
         self.lowcmd_writer.Init()
 
@@ -35,30 +36,47 @@ class Go2:
         self.lowstate_subscriber = ChannelSubscriber("rt/lowstate", LowState_)
         self.lowstate_subscriber.Init(self.lowstate_handler, 10)
 
+        self.lidar_sample_rays = lidar_rays
+        self.lidar_subscriber = ChannelSubscriber("rt/utlidar/cloud", PointCloud2_)
+        self.lidar_subscriber.Init(self.lidar_handler, 10)
+
+
+    ## Handlers
+    def sportmodestate_handler(self, msg: SportModeState_):
+        #print("SPORTMODESTATE:", msg.position)
+        self.sportmodestate = msg
+
     def lowstate_handler(self, msg: LowState_):
         #print(dir(self))
+        self.lowstate = msg
         match self.mode:
             case "blocked":
-                return
+                pass#return
             case "standup":
                 if self.standup_sequence is None:
                     self.standup_sequence = self.controller.standup(msg, t=self.standup_duration)
-                cmd = self.standup_sequence.pop(0)
+                self.lowcmd = self.standup_sequence.pop(0)
                 if len(self.standup_sequence) == 0:
                     self.stood_up = True
                     self.mode = "blocked"
             case "damp":
                 # emergency stop
-                cmd = get_damping_cmd()
+                self.lowcmd = get_damping_cmd()
 
 
             case "move":
-                sportmodestate = self.sportmodestate_subscriber.Read()
-                cmd = self.controller.get_cmd(msg, sportmodestate, movement=self.command)
+                #sportmodestate = self.sportmodestate_subscriber.Read()
+                self.lowcmd = self.controller.get_cmd(msg, self.sportmodestate, movement=self.command)
 
         self.current_counter += 1
-        self.lowcmd_writer.Write(cmd)
+        self.lowcmd_writer.Write(self.lowcmd)
 
+    def lidar_handler(self, msg: PointCloud2_):
+        msg.data = bytes(msg.data)
+        pc = pypcd4.PointCloud.from_msg(msg)
+        #print(pc.fields)
+
+    ## Actions
     def standup(self, t=2, sync=True):
         """Standup from a normal laying position.
 
@@ -100,7 +118,7 @@ class Go2:
             raise ValueError(f"Passed vx={vx}m/s, vy={vy}m/s, wz={wz}rad/s and t={t}s. One of the values is outside the safe range (1m/s, 1rad/s or 5s) and the execution was blocked.")
         if not self.stood_up:
             raise ValueError("The robot is not in a defined standing position. Call Go2.standup() to stand up. If there was a call to damp, please stop the program, reposition the robot and start again.")
-        self.command = [vx, vy, wz] # maybe include safety chack here?
+        self.command = [vx, vy, wz]
         self.mode = "move"
 
         if sync: 
@@ -108,6 +126,15 @@ class Go2:
             self.command = [0,0,0]
 
         return
+
+    
+
+    ### getter functions
+    def get_velocity(self):
+        return self.sportmodestate.velocity
+
+    def get_position(self):
+        return self.sportmodestate.position
 
     def ensure_sync(self, wait_time):
         self.current_counter = 0
