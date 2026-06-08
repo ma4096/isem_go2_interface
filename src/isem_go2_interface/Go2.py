@@ -1,5 +1,5 @@
 from .OnnxController import OnnxController
-from .utils import get_damping_cmd
+from .utils import get_damping_cmd, normalize
 
 from unitree_sdk2py.core.channel import ChannelPublisher, ChannelSubscriber, ChannelFactoryInitialize
 from unitree_sdk2py.utils.thread import RecurrentThread
@@ -8,13 +8,44 @@ from unitree_sdk2py.idl.unitree_go.msg.dds_ import SportModeState_, LowCmd_, Low
 from unitree_sdk2py.idl.sensor_msgs.msg.dds_ import PointCloud2_, PointField_
 from unitree_sdk2py.idl.default import unitree_go_msg_dds__LowCmd_, unitree_go_msg_dds__LowState_, unitree_go_msg_dds__SportModeState_, sensor_msgs_msg_dds__PointField_Constants_PointCloud2_
 
+from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
+from unitree_sdk2py.go2.sport.sport_client import SportClient
+
 from time import sleep
 import numpy as np
 from pathlib import Path
 import pypcd4
 
+#import matplotlib
+#matplotlib.use('TkAgg')
+#import matplotlib.pyplot as plt
+#from mpl_toolkits.mplot3d import Axes3D
+
 class Go2:
     def __init__(self, lidar_rays=[]):
+        self.shows_plt = False
+        self.counter = 0
+
+        ## this will not work in sim, only in real
+        try:
+            self.sc = SportClient()  
+            self.sc.SetTimeout(1.0)
+            self.sc.Init()
+
+            self.msc = MotionSwitcherClient()
+            self.msc.SetTimeout(1.0)
+            self.msc.Init()
+
+            status, result = self.msc.CheckMode()
+            while result['name']:
+                self.sc.StandDown()
+                self.msc.ReleaseMode()
+                status, result = self.msc.CheckMode()
+                time.sleep(1)
+        except Exception:
+            print("Sim detected as MotionSwitcherClient and SportClient are not available (timed out)")
+
+            
         policy = Path(__file__).parent / "policy.onnx"
         self.controller = OnnxController(policy, "actions")
 
@@ -36,9 +67,11 @@ class Go2:
         self.lowstate_subscriber = ChannelSubscriber("rt/lowstate", LowState_)
         self.lowstate_subscriber.Init(self.lowstate_handler, 10)
 
-        self.lidar_sample_rays = lidar_rays
+        _, self.lidar_sample_rays = normalize(np.array(lidar_rays))
         self.lidar_subscriber = ChannelSubscriber("rt/utlidar/cloud", PointCloud2_)
         self.lidar_subscriber.Init(self.lidar_handler, 10)
+
+
 
 
     ## Handlers
@@ -51,7 +84,7 @@ class Go2:
         self.lowstate = msg
         match self.mode:
             case "blocked":
-                pass#return
+                pass#return 
             case "standup":
                 if self.standup_sequence is None:
                     self.standup_sequence = self.controller.standup(msg, t=self.standup_duration)
@@ -75,6 +108,47 @@ class Go2:
         msg.data = bytes(msg.data)
         pc = pypcd4.PointCloud.from_msg(msg)
         #print(pc.fields)
+
+        arr = np.nan_to_num(pc.numpy(("x", "y", "z")), nan=1e9)
+        #print(arr[np.isnan(arr)].shape, arr.shape)
+        arr_lengths, arr_normalized = normalize(arr)
+
+        # filter out very high values
+        mask = (arr_lengths < 10) & (arr_lengths > 0)
+        arr = arr[mask]
+        arr_normalized = arr_normalized[mask]
+        arr_lengths = arr_lengths[mask]
+
+        #arr3d = np.repeat(arr_normalized[:, :, np.newaxis], self.lidar_sample_rays.shape[0], axis=2)
+
+        #differences = np.abs((arr3d - np.reshape(self.lidar_sample_rays, (*self.lidar_sample_rays.shape, 1))).sum(axis=1))
+
+        dotproducts = np.dot(self.lidar_sample_rays, arr_normalized.T)
+
+        k = 4
+        idx = np.argpartition(dotproducts, -k)[:, -k:] # the 4 rays closest to the desired samples
+
+        print(arr.shape, dotproducts.shape, idx.shape)
+        print(arr_lengths[idx], 
+            arr[idx, :],
+            #arr_normalized[idx, :],
+            #self.lidar_sample_rays, 
+            #dotproducts[0, idx], 
+            #dotproducts[np.isnan(dotproducts)].shape,
+            #dotproducts[dotproducts == 0].shape
+        )
+
+        if False and self.counter % 50 == 0:
+            #self.shows_plt = True
+            # only called once
+            
+            #arr_lengths = arr_lengths[arr_lengths < 10]#!= np.inf]
+            plt.hist(arr_lengths, bins=50)
+            plt.title(self.counter/10)
+            plt.show()
+
+        self.counter += 1
+
 
     ## Actions
     def standup(self, t=2, sync=True):

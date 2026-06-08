@@ -1,6 +1,8 @@
 from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowCmd_
 from unitree_sdk2py.idl.default import unitree_go_msg_dds__LowCmd_
 
+import numpy as np
+
 def get_damping_cmd():
     cmd = unitree_go_msg_dds__LowCmd_()
 
@@ -10,3 +12,15 @@ def get_damping_cmd():
 
     return cmd
 
+def normalize(b):
+    """Decompose a list of vectors into length and direction
+
+    Args:
+        b (np.ndarray): Array of size m*n
+
+    Returns:
+        np.ndarray, np.ndarray: Length and direction
+    """
+    s = b*b
+    lengths = np.sqrt((s).sum(axis=1))
+    return lengths, (b.T / lengths).T
