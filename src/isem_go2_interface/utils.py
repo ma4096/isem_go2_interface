@@ -21,6 +21,8 @@ def normalize(b):
     Returns:
         np.ndarray, np.ndarray: Length and direction
     """
+    if len(b) == 0:
+        return [], []
     s = b*b
     lengths = np.sqrt((s).sum(axis=1))
     return lengths, (b.T / lengths).T

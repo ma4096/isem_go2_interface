@@ -105,6 +105,8 @@ class Go2:
         self.lowcmd_writer.Write(self.lowcmd)
 
     def lidar_handler(self, msg: PointCloud2_):
+        if len(self.lidar_sample_rays) == 0:
+            return
         msg.data = bytes(msg.data)
         pc = pypcd4.PointCloud.from_msg(msg)
         #print(pc.fields)
