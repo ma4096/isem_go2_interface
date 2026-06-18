@@ -1,5 +1,5 @@
 from .OnnxController import OnnxController
-from .utils import get_damping_cmd, normalize
+from .utils import get_damping_cmd, normalize, angle_between_quats
 
 from unitree_sdk2py.core.channel import ChannelPublisher, ChannelSubscriber, ChannelFactoryInitialize
 from unitree_sdk2py.utils.thread import RecurrentThread
@@ -234,6 +234,28 @@ class Go2:
 
         return
 
+    def turn_degrees(self, degree, speed):
+        """Turn some degrees at a specified speed.
+
+        Positive values rotate in the mathematically positive direction (left), negative the other way.
+
+        Args:
+            degree (float): angle in degrees
+            speed (float): angular velocity in rad/s
+        """
+        starting_rotation = np.array(self.lowstate.imu_state.quaternion)
+
+        self.move(0,0,speed,1,sync=False)
+
+        angle = 0
+        while abs(degree) > abs(angle):
+            sleep(0.1)
+            new_quats = np.array(self.lowstate.imu_state.quaternion)
+            angle = angle_between_quats(starting_rotation[[3,0,1,2]], new_quats[[3,0,1,2]])
+            #print("angle:", angle)
+
+        self.move(0,0,0,1,sync=False)
+
     
 
     ### getter functions
@@ -241,6 +263,11 @@ class Go2:
         return self.sportmodestate.velocity
 
     def get_position(self):
+        """This position is not tested in the real world.
+
+        Returns:
+            list<float>: position of the robot 
+        """
         return self.sportmodestate.position
 
     def ensure_sync(self, wait_time):
