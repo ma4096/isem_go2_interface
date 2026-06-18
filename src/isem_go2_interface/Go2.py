@@ -4,7 +4,7 @@ from .utils import get_damping_cmd, normalize
 from unitree_sdk2py.core.channel import ChannelPublisher, ChannelSubscriber, ChannelFactoryInitialize
 from unitree_sdk2py.utils.thread import RecurrentThread
 
-from unitree_sdk2py.idl.unitree_go.msg.dds_ import SportModeState_, LowCmd_, LowState_
+from unitree_sdk2py.idl.unitree_go.msg.dds_ import SportModeState_, LowCmd_, LowState_, Go2FrontVideoData_
 from unitree_sdk2py.idl.sensor_msgs.msg.dds_ import PointCloud2_, PointField_
 from unitree_sdk2py.idl.default import unitree_go_msg_dds__LowCmd_, unitree_go_msg_dds__LowState_, unitree_go_msg_dds__SportModeState_, sensor_msgs_msg_dds__PointField_Constants_PointCloud2_
 
@@ -16,13 +16,12 @@ import numpy as np
 from pathlib import Path
 import pypcd4
 
-#import matplotlib
-#matplotlib.use('TkAgg')
-#import matplotlib.pyplot as plt
-#from mpl_toolkits.mplot3d import Axes3D
+import matplotlib
+matplotlib.use('TkAgg')
+import matplotlib.pyplot as plt
 
 class Go2:
-    def __init__(self, lidar_rays=[]):
+    def __init__(self, lidar_rays=[], rotation_bias=0, show_rangefinder=False):
         self.shows_plt = False
         self.counter = 0
 
@@ -54,6 +53,8 @@ class Go2:
         self.sportmodestate_subscriber = ChannelSubscriber("rt/sportmodestate", SportModeState_)
         self.sportmodestate_subscriber.Init(self.sportmodestate_handler, 10)
 
+
+        self.rotation_bias = rotation_bias
         self.lowcmd = unitree_go_msg_dds__LowCmd_()
         self.lowcmd_writer = ChannelPublisher("rt/lowcmd", LowCmd_)
         self.lowcmd_writer.Init()
@@ -67,9 +68,19 @@ class Go2:
         self.lowstate_subscriber = ChannelSubscriber("rt/lowstate", LowState_)
         self.lowstate_subscriber.Init(self.lowstate_handler, 10)
 
-        _, self.lidar_sample_rays = normalize(np.array(lidar_rays))
-        self.lidar_subscriber = ChannelSubscriber("rt/utlidar/cloud", PointCloud2_)
-        self.lidar_subscriber.Init(self.lidar_handler, 10)
+        #_, self.lidar_sample_rays = normalize(np.array(lidar_rays))
+        #self.lidar_subscriber = ChannelSubscriber("rt/utlidar/cloud", PointCloud2_)
+        #self.lidar_subscriber.Init(self.lidar_handler, 10)
+
+        # rangefinder
+        self.rangefinder_resolution = (10, 15) # pixels
+        self.show_rangefinder = show_rangefinder
+        
+        self.rangefinder_subscriber = ChannelSubscriber("rt/realsense/depth", Go2FrontVideoData_)
+        self.rangefinder_subscriber.Init(self.rangefinder_handler, 10)
+
+        self.resolution_to_angle_map = [np.linspace(-43.5, 43.5, self.rangefinder_resolution[0]), np.linspace(-28, 28, self.rangefinder_resolution[1])]
+
 
 
 
@@ -130,15 +141,15 @@ class Go2:
         k = 4
         idx = np.argpartition(dotproducts, -k)[:, -k:] # the 4 rays closest to the desired samples
 
-        print(arr.shape, dotproducts.shape, idx.shape)
-        print(arr_lengths[idx], 
-            arr[idx, :],
+        #print(arr.shape, dotproducts.shape, idx.shape)
+        #print(arr_lengths[idx], 
+        #    arr[idx, :],
             #arr_normalized[idx, :],
             #self.lidar_sample_rays, 
             #dotproducts[0, idx], 
             #dotproducts[np.isnan(dotproducts)].shape,
             #dotproducts[dotproducts == 0].shape
-        )
+        #)
 
         if False and self.counter % 50 == 0:
             #self.shows_plt = True
@@ -151,6 +162,22 @@ class Go2:
 
         self.counter += 1
 
+    def rangefinder_handler(self, msg: Go2FrontVideoData_):
+        arr = np.array(msg.video180p).reshape(self.rangefinder_resolution).astype(np.uint8)
+
+        # decompress
+        self.distances = 29.7/255 * arr + 0.3
+
+        if self.show_rangefinder:
+            if not hasattr(self, "rangefinder_image"):
+                plt.ion()
+                self.rangefinder_image = plt.imshow(self.distances)
+            else:
+                self.rangefinder_image.set_data(self.distances)
+            plt.draw()
+            plt.pause(0.05)
+
+        #print(self.distances.tolist(), arr.shape)
 
     ## Actions
     def standup(self, t=2, sync=True):
@@ -194,6 +221,10 @@ class Go2:
             raise ValueError(f"Passed vx={vx}m/s, vy={vy}m/s, wz={wz}rad/s and t={t}s. One of the values is outside the safe range (1m/s, 1rad/s or 5s) and the execution was blocked.")
         if not self.stood_up:
             raise ValueError("The robot is not in a defined standing position. Call Go2.standup() to stand up. If there was a call to damp, please stop the program, reposition the robot and start again.")
+
+        if not (vx, vy, wz) == (0,0,0):
+            wz += self.rotation_bias
+
         self.command = [vx, vy, wz]
         self.mode = "move"
 
@@ -216,3 +247,36 @@ class Go2:
         self.current_counter = 0
         while self.current_counter < 500*wait_time: # 500Hz
             sleep(0.02)
+
+    def get_distance_angles(self, angles=[[0,0]]):
+        """Based on a list of euler angles (vertical, horizontal), return the distances at these vectors.
+
+        The depth image is rendered at 15x10 pixels (87x58 degrees FOV) with a depth resolution of roughly 1.2cm between 0.3-30m.
+        Values below or above these limits get rounded to the limits.
+
+        Args:
+            angles (list, optional): _description_. Defaults to [[0,0]].
+        """
+
+        results = []
+        for angle in angles:
+            
+            i = []
+            er = []
+            for m, x in zip(self.resolution_to_angle_map, angle):
+                e = np.abs(m - x)
+                sort = np.argpartition(e, 2)[:2]
+                es = e[sort]
+                i.append(sort)
+                er.append((es / sum(es))[::-1])
+
+            weights = np.tile(er[0],2) * np.repeat(er[1],2)
+            positions = np.vstack((np.tile(i[0],2), np.repeat(i[1],2)))
+
+            weighted = [e*self.distances[d[0],d[1]] for e,d in zip(weights, positions.T)]
+
+            #print(positions, weights, weighted)
+                
+            result = np.sum(weighted)
+            results.append(result)
+        return results
